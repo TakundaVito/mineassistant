@@ -32,6 +32,13 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/ml/data/
+/ml/runs/
+/ml/exports/
+**/__pycache__/
+/.venv*/
+*.pt
+*.tflite
 
 # Symbolication related
 app.*.symbols

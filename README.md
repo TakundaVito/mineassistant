@@ -1,5 +1,7 @@
 # BeltFlow — offline Android prototype
 
+For dataset preparation, offline annotation and YOLO fine-tuning, see [ml/README.md](ml/README.md).
+
 Flutter Android app with local video recording/import/playback, locally saved feeder calibration, and throughput calculations. Android API 24+. No server or account. No video inference or trained model is included yet.
 
 ## Run

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BeltFlow material annotation</title>
+<style>
+body{font:16px system-ui;background:#102129;color:#edf5f5;max-width:1000px;margin:24px auto;padding:16px}button,input{font:inherit;margin:5px;padding:9px;border-radius:6px}button{cursor:pointer}canvas{display:block;max-width:100%;max-height:68vh;background:#000;touch-action:none;border:1px solid #6fa}p{line-height:1.5}.status{color:#93e5c4}label{display:inline-block}small{display:block}
+</style>
+<h1>Outline material on the belt</h1>
+<p>Click around the visible material boundary, then choose <b>Finish polygon</b>. Exclude belt, rollers, machinery and material outside the belt. Add separate polygons for disconnected regions. Your outline is a human label, not a model prediction.</p>
+<div><button id="prev">Previous</button><button id="next">Next</button><span id="position"></span></div>
+<canvas id="canvas"></canvas>
+<div><button id="undo">Undo vertex</button><button id="finish">Finish polygon</button><button id="clear">Clear frame</button></div>
+<div><button id="material">Approve material</button><button id="empty">Approve empty belt</button><button id="exclude">Exclude poor frame</button></div>
+<p id="status" class="status"></p>
+<button id="save">Download annotations.json</button>
+<label>Resume annotations <input id="resume" type="file" accept=".json"></label>
+<small>Works offline. Download regularly to save your work; closing this page loses unsaved edits. Copy annotations.json into this session's folder beside manifest.json. Approve empty only when no target material is visible. Exclude ambiguous frames instead of guessing.</small>
+<script>
+'use strict';
+const data=/*FRAME_DATA*/null;
+const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
+let index=0,draft=[],image=new Image(),annotations={source_sha256:data.source_sha256,frames:{}};
+for(const frame of data.frames) annotations.frames[frame.file]={status:'pending',polygons:[]};
+const current=()=>annotations.frames[data.frames[index].file];
+function status(message=''){
+ const done=Object.values(annotations.frames).filter(f=>f.status!=='pending').length;
+ document.getElementById('status').textContent=message||`${current().status} · ${current().polygons.length} polygons · ${done}/${data.frames.length} reviewed`;
+}
+function paint(){
+ ctx.drawImage(image,0,0,canvas.width,canvas.height);
+ function polygon(points,closed){
+  if(!points.length)return;
+  ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x*canvas.width,y*canvas.height):ctx.moveTo(x*canvas.width,y*canvas.height));
+  if(closed){ctx.closePath();ctx.fillStyle='#00dd8855';ctx.fill();}
+  ctx.strokeStyle=closed?'#00ff99':'#ffce36';ctx.lineWidth=2;ctx.stroke();
+  for(const [x,y] of points){ctx.beginPath();ctx.arc(x*canvas.width,y*canvas.height,3,0,Math.PI*2);ctx.fillStyle='#ffce36';ctx.fill();}
+ }
+ current().polygons.forEach(p=>polygon(p,true));polygon(draft,false);status();
+}
+function show(){
+ const frame=data.frames[index];draft=[];
+ document.getElementById('position').textContent=`Frame ${index+1}/${data.frames.length} · ${frame.seconds.toFixed(1)} seconds`;
+ document.getElementById('prev').disabled=index===0;document.getElementById('next').disabled=index===data.frames.length-1;
+ image=new Image();image.onload=()=>{canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;paint();};image.src=frame.image;
+}
+canvas.addEventListener('pointerdown',event=>{
+ const r=canvas.getBoundingClientRect();draft.push([Math.min(1,Math.max(0,(event.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(event.clientY-r.top)/r.height))]);
+ current().status='pending';paint();
+});
+function navigate(delta){if(draft.length&&!confirm('Discard unfinished polygon?'))return;index+=delta;show();}
+document.getElementById('prev').onclick=()=>navigate(-1);document.getElementById('next').onclick=()=>navigate(1);
+document.getElementById('undo').onclick=()=>{draft.pop();paint();};
+document.getElementById('finish').onclick=()=>{
+ if(draft.length<3){status('Add at least three vertices.');return;}
+ const area=Math.abs(draft.reduce((sum,p,i)=>{const q=draft[(i+1)%draft.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2;
+ if(area<1e-8){status('Polygon has zero area.');return;}
+ current().polygons.push(draft);draft=[];current().status='pending';paint();
+};
+document.getElementById('clear').onclick=()=>{if(confirm('Clear all labels on this frame?')){annotations.frames[data.frames[index].file]={status:'pending',polygons:[]};draft=[];paint();}};
+document.getElementById('material').onclick=()=>{if(draft.length||!current().polygons.length){status('Finish at least one polygon before approving material.');return;}current().status='material';status();};
+document.getElementById('empty').onclick=()=>{if(current().polygons.length||draft.length){status('Clear polygons before marking empty.');return;}current().status='empty';status();};
+document.getElementById('exclude').onclick=()=>{current().status='exclude';draft=[];paint();};
+document.getElementById('save').onclick=()=>{
+ const url=URL.createObjectURL(new Blob([JSON.stringify(annotations,null,2)],{type:'application/json'}));
+ const link=document.createElement('a');link.href=url;link.download='annotations.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+document.getElementById('resume').onchange=async event=>{
+ try{
+  const parsed=JSON.parse(await event.target.files[0].text());
+  if(parsed.source_sha256!==data.source_sha256||Object.keys(parsed.frames).length!==data.frames.length)throw Error('Different session');
+  for(const f of data.frames){const a=parsed.frames[f.file];if(!a||!['pending','material','empty','exclude'].includes(a.status)||!Array.isArray(a.polygons))throw Error('Invalid labels');
+   for(const p of a.polygons){if(!Array.isArray(p)||p.length<3||p.some(x=>!Array.isArray(x)||x.length!==2||x.some(v=>!Number.isFinite(v)||v<0||v>1)))throw Error('Invalid polygon');}}
+  annotations=parsed;show();
+ }catch(error){status('Could not resume: '+error.message);}
+};
+show();
+</script></html>
