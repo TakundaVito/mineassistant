@@ -31,3 +31,38 @@ The supplied clip is about 44.4 seconds at 368 × 496 and appears to show a CCTV
 6. Add rejection for poor video quality and unsupported camera geometry. Select model licensing appropriate to distribution.
 
 The app explicitly marks video weight estimation UNCALIBRATED and performs no video inference. Its current calculations use entered physical measurements only.
+
+## Automated checks
+
+[![Flutter CI](https://github.com/TakundaVito/mineassistant/actions/workflows/ci.yml/badge.svg)](https://github.com/TakundaVito/mineassistant/actions/workflows/ci.yml)
+
+GitHub Actions runs on every push and pull request. You can also use **Actions → Flutter CI → Run workflow**.
+
+- **Quality:** checks Dart formatting, treats analyzer warnings/info as failures, runs unit and widget tests, and uploads an LCOV coverage report.
+- **Android:** builds an installable development APK, uploads it as `BeltFlow-debug-apk`, and runs integration tests on an Android API 35 emulator with Wi-Fi and mobile data disabled. This stage runs after quality passes.
+
+The full-app integration test exercises measured-batch calculations, feeder calibration, interpolation, invalid-frequency feedback, geometry calculations and native calibration storage across rebuilding app state. Camera UI, system gallery interactions, video playback and model accuracy are not yet automated. A passing run does not establish video weight accuracy. No trained model is included.
+
+### Development command
+
+Use Flutter **3.44.2** with its bundled Dart SDK (the same version as CI):
+
+```powershell
+dart run tool/check.dart
+```
+
+This runs dependency-lock verification, format checking, lint and all unit/widget tests with coverage. It stops at the first failure. Fix formatting with `dart format lib test integration_test tool`.
+
+For full-app tests, start an Android emulator or connect a development phone, find its ID using `flutter devices`, then run:
+
+```powershell
+dart run tool/check.dart --device emulator-5554
+```
+
+Use a test device. The integration test temporarily replaces calibration and restores the previous value when it finishes; interruption can leave test calibration behind. The script does not disable your device's network; GitHub's dedicated emulator test disables it.
+
+VS Code also provides **Terminal → Run Task → Check: format, lint and tests** and **Test: full app on connected Android**. The second task requires exactly one eligible connected device, or select a device with the command above.
+
+### Results and APK downloads
+
+Open the repository's **Actions** tab, choose a run and inspect each job's logs. Successful Android builds expose the APK in the run's **Artifacts** section. It is a debug build for development, not a production-signed release. GitHub-hosted CI needs internet to install build dependencies; the app tests run with the emulator network disabled.

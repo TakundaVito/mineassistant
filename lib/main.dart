@@ -131,6 +131,7 @@ class _DashboardState extends State<Dashboard> {
   Widget input(String key, String label) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 6),
     child: TextField(
+      key: ValueKey(key),
       controller: controller(key),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(
@@ -159,6 +160,7 @@ class _DashboardState extends State<Dashboard> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 700),
         child: ListView(
+          key: const ValueKey('dashboard-scroll'),
           padding: const EdgeInsets.all(12),
           children: [
             panel('Video inspection', [
@@ -307,6 +309,7 @@ class _DashboardState extends State<Dashboard> {
             panel('Result', [
               SelectableText(
                 result,
+                key: const ValueKey('throughput-result'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ]),
