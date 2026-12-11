@@ -1,62 +1,81 @@
-# Material segmentation training
+# Pendulum feeder: bounding-box detection
 
-Status: dataset preparation is implemented; no fine-tuned model or accuracy claim exists yet. The Flutter app still performs no video inference. YOLO segmentation outlines material; volume, density and weight calibration are separate work.
+The active model task is now YOLO object detection, with fixed class IDs:
 
-## 1. Prepare and label footage
+| ID | Class | What to box |
+|---|---|---|
+| 0 | empty_belt | Bare belt sections with no meaningful ore, including completely empty local gaps. If the entire visible belt is empty, box the visible belt surface once. |
+| 1 | load | Each clearly loaded ore pile, tightly bounded. |
+| 2 | partial_load | Sparse/low ore patches or residue between piles. |
 
-Use Python 3.11 in an isolated environment. Training dependencies are intentionally separate from Flutter:
+Different classes can appear in separate belt sections in one frame. Do not box the same region twice with conflicting labels. Keep the distinction between load and partial load consistent; decide an operational threshold from site examples before labelling a large dataset. Boxes represent visible regions, not the hidden volume beneath them.
+
+## Offline annotation
+
+Use the new box editor, not the previous polygon editor. Choose a class and drag a rectangle. Undo/delete incorrect boxes and redraw. Approve only after every visible target region has been reviewed; exclude ambiguous frames. Download annotations.json regularly and put it beside that recording's manifest.json. Resume imports only the new `beltflow-boxes-v2` format. Old polygon labels are rejected rather than silently converted.
+
+The first sample has 23 frames and the empty-belt sample has 28, sampled every two seconds at their original resolution. These are starting samples, not a representative training set. Two-second sampling can miss short feeder gaps; collect direct high-quality continuous footage and sample more densely around transitions. Source videos remain local.
+
+## Environment and frame extraction
+
+Use Python 3.11:
 
 ```powershell
 py -3.11 -m venv .venv-ml
 .venv-ml\Scripts\python -m pip install -r ml/requirements.txt
-.venv-ml\Scripts\python ml/pipeline.py extract --video "C:\path\belt.mp4" --output ml/data/session-01 --every 2
+.venv-ml\Scripts\python ml/pipeline.py extract --video "C:\path\belt.mp4" --output ml/data/session-01 --every 0.5
 ```
 
-Open `ml/data/session-01/annotate.html` in a browser. Images are embedded in this page, so it works without a server or internet. Click vertices around the visible material boundary, finish each polygon, then approve the frame. Use separate polygons for disconnected regions. Outline the material, not the belt edges, machinery or the entire camera image. Distinguish residue from the target load consistently. Exclude frames whose boundary cannot be identified; do not guess hidden material height.
+Open the generated annotate.html. It embeds the images and requires no server, account or internet. Existing output folders are not overwritten.
 
-Every sampled frame needs an explicit decision: material polygons, empty belt, or exclude. Empty labels are valid only when no target material is visible. Download regularly to avoid losing edits. Resume from a downloaded JSON if needed. Save the finished file as `annotations.json` beside that session's `manifest.json`; leave the `images` folder intact. Downloading into a different folder does not automatically update the session.
+## Dataset preparation
 
-Preparation only needs OpenCV. The initial local sample contains 23 unlabelled frames sampled every two seconds from the supplied 44.4-second clip. It remains a low-resolution phone recording of a monitor; direct fixed-camera video is preferable for training.
-
-## 2. Collect independent runs
-
-At least one separately recorded and labelled validation run is required. Multiple representative training runs and a third held-out test run are preferable. Include different load levels, empty belt, relevant lighting and material conditions. Keep camera setup consistent with the app's intended use.
-
-Do not split neighboring frames from one recording between training and validation. The pipeline groups by source video SHA-256 and rejects repeated recordings or duplicate extracted images. Splitting one source video into multiple files can bypass source-file hashing; manually keep those files in the same split.
+Collect multiple runs covering all three classes in both training and validation. An empty-only recording is useful, but cannot alone validate detection of loaded or partially loaded ore. Keep frames from a recording in one split. Source hashing rejects the same video across splits and image hashing rejects exact duplicate frames. Manually keep re-encoded/cut copies of one run in the same split too.
 
 ```powershell
-.venv-ml\Scripts\python ml/pipeline.py build --train ml/data/session-01 --val ml/data/session-02 --output ml/data/dataset-v1
+.venv-ml\Scripts\python ml/pipeline.py build --train ml/data/run-a ml/data/run-b --val ml/data/run-c ml/data/run-d --output ml/data/dataset-v2
 ```
 
-You can pass multiple session folders after each split option and optionally add `--test ml/data/session-03`. The builder validates reviews, class-0 segmentation polygons, normalized coordinates, image integrity and split separation before writing YOLO images/labels, dataset.yaml and provenance.json. Existing output folders are never overwritten. The only class is `material`.
+Optional: `--test ml/data/run-e` reserves an independent test recording. The builder checks source provenance, image hashes, explicit reviews, valid classes and normalized boxes. Both train and validation must contain all three classes. YOLO labels are `class_id center_x center_y width height`, normalized to the image. Keep manifests with datasets for reproducibility.
 
-## 3. Fine-tune pretrained YOLO
+## Fine-tuning
 
 ```powershell
-.venv-ml\Scripts\python ml/pipeline.py train --data ml/data/dataset-v1/dataset.yaml --output ml/runs/material-v1 --device cpu --epochs 100 --batch 4
+.venv-ml\Scripts\python ml/pipeline.py train --data ml/data/dataset-v2/dataset.yaml --output ml/runs/feeder-v2 --model yolo26n.pt --device cpu --epochs 100 --batch 4
 ```
 
-Default pretrained checkpoint: `yolo26n-seg.pt`. Initial weight/dependency downloads need internet; subsequent local training can use cached weights or a local `--model` path. Use `--device 0` with a compatible CUDA PyTorch installation for an NVIDIA GPU. CPU training works but may be slow. This pipeline does not launch a paid cloud training job.
+Use a compatible CUDA PyTorch installation and `--device 0` for an NVIDIA GPU. Initial dependencies and pretrained weights need downloading; cached/local weights can be used afterwards. Training is local and is not launched on every GitHub push. No trained weights are supplied yet. The code records validation metrics, training settings and provenance. Evaluate each class and specifically examine load/partial confusion and false empty detections. Keep the final test split separate from tuning.
 
-It records a seeded training run, best weights, validation segmentation metrics and a provenance manifest. Augmentation that creates artificial pile layouts is disabled by default (mosaic and flips). Evaluate mask precision/recall and mAP on independent runs and visually inspect masks, especially empty-belt false positives. Do not equate segmentation mAP with weight accuracy. The held-out test split is reserved for final evaluation and is not automatically used for tuning.
+## Live sources
 
-## 4. Mobile export after validation
+The app has three input paths:
 
-On a supported Linux/Python environment install the LiteRT export dependencies:
+- Imported/recorded video.
+- Rear-camera live preview, either looking directly at the belt or at a CCTV monitor.
+- Local CCTV RTSP/RTSPS or direct HTTP/HTTPS video-stream preview. Connect the phone to the same network and obtain the actual video URL from the recorder, not its login webpage. URL paths, authentication and supported codecs vary by recorder; this has not been validated against your hardware. The address is not saved by the app. Android cleartext access is enabled for local RTSP/HTTP equipment.
+
+Camera and file use need no network. Local CCTV streaming needs a local network but not internet. Stop/disconnect and reconnect after changing apps. Use a fixed camera position, avoid monitor glare/flicker and include screen recordings in training if that is a deployment mode.
+
+All live views are preview-only until a validated model is integrated. The app does not yet extract model input frames or run YOLO on these sources. No weight estimate is produced. Bounding boxes support load-state/occupancy estimation, but cannot directly establish volume or mass. Later stages need temporal tracking of feeder pulses, a consistent belt ROI, belt speed, and measured mass/volume calibration. Do not count the same moving pile in successive frames as new material.
+
+## Mobile export
+
+In a supported Linux/Python environment:
 
 ```sh
 python -m pip install 'ultralytics[export-litert]==8.4.234'
-python ml/pipeline.py export --weights ml/runs/material-v1/weights/best.pt
+python ml/pipeline.py export --weights ml/runs/feeder-v2/weights/best.pt
 ```
 
-This exports a segmentation `.tflite` file. Validate exported-model parity and target-phone latency before bundling it into Flutter. Preprocessing, output decoding, masks, camera calibration and flow integration still need app implementation. Material height cannot be recovered from a segmentation mask alone. A depth/profile method or independently calibrated load estimator is required before estimating tonnes/hour from video.
+Validate exported-model parity and phone latency, then implement preprocessing, detection output decoding and coordinate mapping for each video source. Model deployment and throughput calibration remain separate steps. Check the Ultralytics distribution license for your intended use.
 
 ## Checks
 
 ```sh
 python -m unittest discover -s ml -p 'test_*.py' -v
+node --test ml/test_annotator.mjs
 ```
 
-GitHub runs these dataset tests without GPU, model downloads or private footage. It does not retrain on each push. Footage, annotations, generated datasets, checkpoints and exports remain local and are ignored by Git. The ML dependency uses Ultralytics licensing; select the appropriate distribution license before bundling trained weights in a distributed app.
+GitHub runs these checks without a GPU, weights or private footage. Data, annotations, runs and exports are ignored by Git.
 
-References: [segmentation format](https://docs.ultralytics.com/datasets/segment/), [segmentation training](https://docs.ultralytics.com/reference/models/yolo/segment/train/), [LiteRT export](https://docs.ultralytics.com/integrations/litert).
+References: [YOLO detection labels](https://docs.ultralytics.com/datasets/detect/), [object detection](https://docs.ultralytics.com/tasks/detect/), [LiteRT export](https://docs.ultralytics.com/integrations/litert).

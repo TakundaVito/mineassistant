@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'throughput.dart';
+import 'live_sources.dart';
 
 void main() => runApp(const BeltApp());
 
@@ -171,6 +172,24 @@ class _DashboardState extends State<Dashboard> {
               Wrap(
                 spacing: 10,
                 children: [
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const LiveCameraPage(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.camera_alt),
+                    label: const Text('Live camera / CCTV screen'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CctvStreamPage(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.connected_tv),
+                    label: const Text('Connect CCTV stream'),
+                  ),
                   FilledButton.icon(
                     onPressed: busy
                         ? null

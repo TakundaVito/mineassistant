@@ -1,4 +1,4 @@
-"""Offline annotation preparation and guarded YOLO segmentation fine-tuning."""
+"""Offline annotation preparation and guarded YOLO bounding-box detection fine-tuning."""
 import argparse
 import base64
 import hashlib
@@ -66,25 +66,31 @@ def extract(video, output, every=2.0):
         capture.release()
 
 
-def polygon_row(points):
-    if len(points) < 3:
-        raise ValueError('Each material polygon needs at least three vertices.')
-    for pair in points:
-        if len(pair) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float))
-                                or not math.isfinite(v) or not 0 <= v <= 1 for v in pair):
-            raise ValueError('Polygon coordinates must be finite values in [0, 1].')
-    area = abs(sum(points[i][0] * points[(i + 1) % len(points)][1] -
-                   points[(i + 1) % len(points)][0] * points[i][1]
-                   for i in range(len(points)))) / 2
-    if area < 1e-8:
-        raise ValueError('Polygon has zero area.')
-    return '0 ' + ' '.join(f'{v:.8f}' for pair in points for v in pair)
+CLASSES = {0: 'empty_belt', 1: 'load', 2: 'partial_load'}
+SCHEMA = 'beltflow-boxes-v2'
+
+
+def box_row(box):
+    class_id = box.get('class_id')
+    coords = box.get('xyxy', [])
+    if isinstance(class_id, bool) or not isinstance(class_id, int) or class_id not in CLASSES:
+        raise ValueError('Unknown bounding-box class.')
+    if len(coords) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                              or not math.isfinite(v) or not 0 <= v <= 1 for v in coords):
+        raise ValueError('Box corners must be finite normalized coordinates in [0, 1].')
+    x1, y1, x2, y2 = coords
+    if x2 - x1 <= 1e-6 or y2 - y1 <= 1e-6:
+        raise ValueError('Bounding boxes must have positive width and height.')
+    return f'{class_id} ' + ' '.join(f'{v:.8f}' for v in
+        [(x1+x2)/2, (y1+y2)/2, x2-x1, y2-y1])
 
 
 def read_session(directory):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
     labels = json.loads((directory / 'annotations.json').read_text(encoding='utf-8'))
+    if labels.get('schema') != SCHEMA:
+        raise ValueError('Use the new bounding-box annotator; polygon labels cannot be reused.')
     if labels.get('source_sha256') != manifest['source_sha256']:
         raise ValueError('Annotations belong to a different source video.')
     frames = manifest['frames']
@@ -101,16 +107,14 @@ def read_session(directory):
         if digest(image) != frame['sha256']:
             raise ValueError(f'Image changed after extraction: {name}')
         annotation = labels['frames'][name]
-        if annotation.get('status') not in {'material', 'empty', 'exclude'}:
+        if annotation.get('status') not in {'reviewed', 'exclude'}:
             raise ValueError(f'{name} has not been reviewed.')
-        polygons = annotation.get('polygons', [])
         if annotation['status'] == 'exclude':
             continue
-        if annotation['status'] == 'empty' and polygons:
-            raise ValueError('Empty-belt labels cannot contain material polygons.')
-        if annotation['status'] == 'material' and not polygons:
-            raise ValueError('Material frames need at least one polygon.')
-        rows = [polygon_row(points) for points in polygons]
+        boxes = annotation.get('boxes', [])
+        if not boxes:
+            raise ValueError('Reviewed belt frames need at least one labelled box.')
+        rows = [box_row(box) for box in boxes]
         records.append((image, frame['sha256'], rows))
     if not records:
         raise ValueError('Session has no included reviewed frames.')
@@ -138,9 +142,10 @@ def build_dataset(splits, output):
                 prepared[split].append((source, image, rows))
     if not prepared.get('train') or not prepared.get('val'):
         raise ValueError('Provide separate labelled train and validation recordings.')
-    for split, records in prepared.items():
-        if not any(rows for _, _, rows in records):
-            raise ValueError(f'{split} needs positive material examples, not just empty belt.')
+    for split in ('train', 'val'):
+        present = {int(row.split()[0]) for _, _, rows in prepared[split] for row in rows}
+        if present != set(CLASSES):
+            raise ValueError(f'{split} needs reviewed examples of all three classes: empty_belt, load, partial_load.')
     for split, records in prepared.items():
         images = output / 'images' / split
         labels = output / 'labels' / split
@@ -151,7 +156,7 @@ def build_dataset(splits, output):
             shutil.copyfile(image, images / (name + image.suffix))
             (labels / (name + '.txt')).write_text('\n'.join(rows), encoding='utf-8')
     config = {'path': output.as_posix(), 'train': 'images/train',
-              'val': 'images/val', 'names': {0: 'material'}}
+              'val': 'images/val', 'names': CLASSES}
     if 'test' in prepared:
         config['test'] = 'images/test'
     # JSON is a YAML subset and avoids a YAML dependency in preparation/tests.
@@ -170,8 +175,8 @@ def train(args):
     if output.exists():
         raise ValueError('Training output exists. Choose a new run name.')
     model = YOLO(args.model)
-    if model.task != 'segment':
-        raise ValueError('Use a pretrained segmentation checkpoint, not a detection checkpoint.')
+    if model.task != 'detect':
+        raise ValueError('Use a pretrained object-detection checkpoint, not a segmentation checkpoint.')
     model.train(data=str(data), epochs=args.epochs, imgsz=args.imgsz,
                 batch=args.batch, device=args.device, seed=42, deterministic=True,
                 workers=0, project=str(output.parent), name=output.name,
@@ -182,7 +187,7 @@ def train(args):
     write_json(output / 'training_manifest.json', {
         'arguments': vars(args), 'data_sha256': digest(data),
         'provenance': provenance, 'weights_sha256': digest(best),
-        'purpose': 'Material segmentation only; volume and weight are not measured.'})
+        'purpose': 'Empty belt, load and partial-load detection only; volume and weight are not measured.'})
 
 
 def main():
@@ -199,7 +204,7 @@ def main():
     build.add_argument('--output', required=True)
     fit = commands.add_parser('train')
     fit.add_argument('--data', required=True)
-    fit.add_argument('--model', default='yolo26n-seg.pt')
+    fit.add_argument('--model', default='yolo26n.pt')
     fit.add_argument('--output', required=True)
     fit.add_argument('--epochs', type=int, default=100)
     fit.add_argument('--imgsz', type=int, default=640)
@@ -221,8 +226,8 @@ def main():
         else:
             from ultralytics import YOLO
             model = YOLO(args.weights)
-            if model.task != 'segment':
-                raise ValueError('Export requires a segmentation model.')
+            if model.task != 'detect':
+                raise ValueError('Export requires an object-detection model.')
             print(model.export(format='litert', imgsz=args.imgsz, device='cpu'))
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f'{error}\n')

@@ -1,76 +1,82 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BeltFlow material annotation</title>
+<title>BeltFlow box annotation</title>
 <style>
-body{font:16px system-ui;background:#102129;color:#edf5f5;max-width:1000px;margin:24px auto;padding:16px}button,input{font:inherit;margin:5px;padding:9px;border-radius:6px}button{cursor:pointer}canvas{display:block;max-width:100%;max-height:68vh;background:#000;touch-action:none;border:1px solid #6fa}p{line-height:1.5}.status{color:#93e5c4}label{display:inline-block}small{display:block}
+body{font:16px system-ui;background:#102129;color:#edf5f5;max-width:1000px;margin:20px auto;padding:16px}button,input,select{font:inherit;margin:5px;padding:9px;border-radius:6px}button{cursor:pointer}canvas{display:block;max-width:100%;max-height:68vh;touch-action:none;border:1px solid #6fa}p{line-height:1.5}.status{color:#93e5c4}small{display:block}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 </style>
-<h1>Outline material on the belt</h1>
-<p>Click around the visible material boundary, then choose <b>Finish polygon</b>. Exclude belt, rollers, machinery and material outside the belt. Add separate polygons for disconnected regions. Your outline is a human label, not a model prediction.</p>
+<h1>Label belt loads with boxes</h1>
+<p><b>Load:</b> a clear ore pile. <b>Partial load:</b> a sparse or low ore patch, including residue between piles. <b>Empty belt:</b> a visible bare belt section with no meaningful ore. A completely ore-free gap between piles is an empty-belt box; sparse ore in a gap is partial load.</p>
+<p>Choose a class, then drag a rectangle. Box each load/partial patch tightly. Box each bare belt gap separately. If the entire belt is empty, draw one box around its visible surface. Different classes can coexist in separate belt sections. Exclude machinery and screen borders. Review every visible ore region before approving.</p>
 <div><button id="prev">Previous</button><button id="next">Next</button><span id="position"></span></div>
+<div><label>New box class <select id="class"><option value="1">Load</option><option value="2">Partial load</option><option value="0">Empty belt</option></select></label><button id="undo">Undo last box</button><button id="clear">Clear frame</button></div>
 <canvas id="canvas"></canvas>
-<div><button id="undo">Undo vertex</button><button id="finish">Finish polygon</button><button id="clear">Clear frame</button></div>
-<div><button id="material">Approve material</button><button id="empty">Approve empty belt</button><button id="exclude">Exclude poor frame</button></div>
+<div id="boxes"></div>
+<div><button id="approve">Approve frame</button><button id="exclude">Exclude unclear frame</button></div>
 <p id="status" class="status"></p>
-<button id="save">Download annotations.json</button>
-<label>Resume annotations <input id="resume" type="file" accept=".json"></label>
-<small>Works offline. Download regularly to save your work; closing this page loses unsaved edits. Copy annotations.json into this session's folder beside manifest.json. Approve empty only when no target material is visible. Exclude ambiguous frames instead of guessing.</small>
+<button id="save">Download annotations.json</button><label>Resume <input id="resume" type="file" accept=".json"></label>
+<small>Offline tool. Download regularly; unsaved edits are lost on closing. Save annotations.json beside this session's manifest.json. Old polygon annotations cannot be resumed here. Box detection does not measure ore volume or weight.</small>
 <script>
 'use strict';
 const data=/*FRAME_DATA*/null;
+const schema='beltflow-boxes-v2',names=['Empty belt','Load','Partial load'],colors=['#64b5ff','#00ff99','#ffce36'];
 const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
-let index=0,draft=[],image=new Image(),annotations={source_sha256:data.source_sha256,frames:{}};
-for(const frame of data.frames) annotations.frames[frame.file]={status:'pending',polygons:[]};
+let index=0,start=null,end=null,image=new Image(),annotations={schema,source_sha256:data.source_sha256,frames:{}};
+for(const frame of data.frames)annotations.frames[frame.file]={status:'pending',boxes:[]};
 const current=()=>annotations.frames[data.frames[index].file];
 function status(message=''){
  const done=Object.values(annotations.frames).filter(f=>f.status!=='pending').length;
- document.getElementById('status').textContent=message||`${current().status} · ${current().polygons.length} polygons · ${done}/${data.frames.length} reviewed`;
+ document.getElementById('status').textContent=message||`${current().status} · ${current().boxes.length} boxes · ${done}/${data.frames.length} reviewed`;
+}
+function rectangle(box){
+ const [x1,y1,x2,y2]=box.xyxy;ctx.strokeStyle=colors[box.class_id];ctx.lineWidth=2;
+ ctx.strokeRect(x1*canvas.width,y1*canvas.height,(x2-x1)*canvas.width,(y2-y1)*canvas.height);
+ ctx.fillStyle=colors[box.class_id];ctx.font='13px sans-serif';ctx.fillText(names[box.class_id],x1*canvas.width+2,Math.max(14,y1*canvas.height-4));
 }
 function paint(){
- ctx.drawImage(image,0,0,canvas.width,canvas.height);
- function polygon(points,closed){
-  if(!points.length)return;
-  ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x*canvas.width,y*canvas.height):ctx.moveTo(x*canvas.width,y*canvas.height));
-  if(closed){ctx.closePath();ctx.fillStyle='#00dd8855';ctx.fill();}
-  ctx.strokeStyle=closed?'#00ff99':'#ffce36';ctx.lineWidth=2;ctx.stroke();
-  for(const [x,y] of points){ctx.beginPath();ctx.arc(x*canvas.width,y*canvas.height,3,0,Math.PI*2);ctx.fillStyle='#ffce36';ctx.fill();}
- }
- current().polygons.forEach(p=>polygon(p,true));polygon(draft,false);status();
+ ctx.drawImage(image,0,0,canvas.width,canvas.height);current().boxes.forEach(rectangle);
+ if(start&&end)rectangle({class_id:Number(document.getElementById('class').value),xyxy:[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])]});
+ const list=document.getElementById('boxes');list.replaceChildren();
+ current().boxes.forEach((box,i)=>{
+  const row=document.createElement('div');row.className='row';
+  const label=document.createElement('span');label.textContent=`Box ${i+1}: ${names[box.class_id]}`;
+  const remove=document.createElement('button');remove.textContent='Delete';remove.onclick=()=>{current().boxes.splice(i,1);current().status='pending';paint();};
+  row.append(label,remove);list.append(row);
+ });status();
 }
 function show(){
- const frame=data.frames[index];draft=[];
+ const frame=data.frames[index];start=end=null;
  document.getElementById('position').textContent=`Frame ${index+1}/${data.frames.length} · ${frame.seconds.toFixed(1)} seconds`;
  document.getElementById('prev').disabled=index===0;document.getElementById('next').disabled=index===data.frames.length-1;
  image=new Image();image.onload=()=>{canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;paint();};image.src=frame.image;
 }
-canvas.addEventListener('pointerdown',event=>{
- const r=canvas.getBoundingClientRect();draft.push([Math.min(1,Math.max(0,(event.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(event.clientY-r.top)/r.height))]);
- current().status='pending';paint();
+function point(event){const r=canvas.getBoundingClientRect();return [Math.min(1,Math.max(0,(event.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(event.clientY-r.top)/r.height))];}
+canvas.addEventListener('pointerdown',event=>{start=end=point(event);canvas.setPointerCapture(event.pointerId);});
+canvas.addEventListener('pointermove',event=>{if(start){end=point(event);paint();}});
+canvas.addEventListener('pointerup',event=>{
+ if(!start)return;end=point(event);const coords=[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])];start=end=null;
+ if(coords[2]-coords[0]<0.005||coords[3]-coords[1]<0.005){paint();status('Drag a box with visible width and height.');return;}
+ current().boxes.push({class_id:Number(document.getElementById('class').value),xyxy:coords});current().status='pending';paint();
 });
-function navigate(delta){if(draft.length&&!confirm('Discard unfinished polygon?'))return;index+=delta;show();}
+canvas.addEventListener('pointercancel',()=>{start=end=null;paint();});
+function navigate(delta){start=end=null;index+=delta;show();}
 document.getElementById('prev').onclick=()=>navigate(-1);document.getElementById('next').onclick=()=>navigate(1);
-document.getElementById('undo').onclick=()=>{draft.pop();paint();};
-document.getElementById('finish').onclick=()=>{
- if(draft.length<3){status('Add at least three vertices.');return;}
- const area=Math.abs(draft.reduce((sum,p,i)=>{const q=draft[(i+1)%draft.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2;
- if(area<1e-8){status('Polygon has zero area.');return;}
- current().polygons.push(draft);draft=[];current().status='pending';paint();
+document.getElementById('undo').onclick=()=>{current().boxes.pop();current().status='pending';paint();};
+document.getElementById('clear').onclick=()=>{if(confirm('Clear this frame?')){annotations.frames[data.frames[index].file]={status:'pending',boxes:[]};start=end=null;paint();}};
+document.getElementById('approve').onclick=()=>{
+ const boxes=current().boxes;
+ if(!boxes.length){status('Draw at least one load, partial-load or empty-belt box.');return;}
+ current().status='reviewed';status();
 };
-document.getElementById('clear').onclick=()=>{if(confirm('Clear all labels on this frame?')){annotations.frames[data.frames[index].file]={status:'pending',polygons:[]};draft=[];paint();}};
-document.getElementById('material').onclick=()=>{if(draft.length||!current().polygons.length){status('Finish at least one polygon before approving material.');return;}current().status='material';status();};
-document.getElementById('empty').onclick=()=>{if(current().polygons.length||draft.length){status('Clear polygons before marking empty.');return;}current().status='empty';status();};
-document.getElementById('exclude').onclick=()=>{current().status='exclude';draft=[];paint();};
-document.getElementById('save').onclick=()=>{
- const url=URL.createObjectURL(new Blob([JSON.stringify(annotations,null,2)],{type:'application/json'}));
- const link=document.createElement('a');link.href=url;link.download='annotations.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-};
+document.getElementById('exclude').onclick=()=>{current().status='exclude';start=end=null;paint();};
+document.getElementById('save').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(annotations,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='annotations.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 document.getElementById('resume').onchange=async event=>{
  try{
   const parsed=JSON.parse(await event.target.files[0].text());
+  if(parsed.schema!==schema)throw Error('Use box annotations from this tool, not old polygon labels');
   if(parsed.source_sha256!==data.source_sha256||Object.keys(parsed.frames).length!==data.frames.length)throw Error('Different session');
-  for(const f of data.frames){const a=parsed.frames[f.file];if(!a||!['pending','material','empty','exclude'].includes(a.status)||!Array.isArray(a.polygons))throw Error('Invalid labels');
-   for(const p of a.polygons){if(!Array.isArray(p)||p.length<3||p.some(x=>!Array.isArray(x)||x.length!==2||x.some(v=>!Number.isFinite(v)||v<0||v>1)))throw Error('Invalid polygon');}}
+  for(const f of data.frames){const a=parsed.frames[f.file];if(!a||!['pending','reviewed','exclude'].includes(a.status)||!Array.isArray(a.boxes))throw Error('Invalid frame labels');
+   for(const b of a.boxes){if(!Number.isInteger(b.class_id)||b.class_id<0||b.class_id>2||!Array.isArray(b.xyxy)||b.xyxy.length!==4||b.xyxy.some(v=>!Number.isFinite(v)||v<0||v>1)||b.xyxy[2]<=b.xyxy[0]||b.xyxy[3]<=b.xyxy[1])throw Error('Invalid box');}}
   annotations=parsed;show();
  }catch(error){status('Could not resume: '+error.message);}
-};
-show();
+};show();
 </script></html>

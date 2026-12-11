@@ -1,6 +1,6 @@
 # BeltFlow — offline Android prototype
 
-For dataset preparation, offline annotation and YOLO fine-tuning, see [ml/README.md](ml/README.md).
+For dataset preparation, offline annotation and YOLO bounding-box fine-tuning, see [ml/README.md](ml/README.md).
 
 Flutter Android app with local video recording/import/playback, locally saved feeder calibration, and throughput calculations. Android API 24+. No server or account. No video inference or trained model is included yet.
 
@@ -68,3 +68,10 @@ VS Code also provides **Terminal → Run Task → Check: format, lint and tests*
 ### Results and APK downloads
 
 Open the repository's **Actions** tab, choose a run and inspect each job's logs. Successful Android builds expose the APK in the run's **Artifacts** section. It is a debug build for development, not a production-signed release. GitHub-hosted CI needs internet to install build dependencies; the app tests run with the emulator network disabled.
+
+
+## Live inputs
+
+Use **Live camera / CCTV screen** for a rear-camera preview, or **Connect CCTV stream** for RTSP/RTSPS or direct HTTP/HTTPS video on your CCTV local network. No internet is required for local camera/file use or an accessible local CCTV stream. The app does not save stream addresses. Stop/restart the source after backgrounding the app.
+
+These views are preview-only. The model pipeline now uses boxes for empty_belt, load and partial_load. No trained detector, frame inference or video-derived weight calculation is installed. See ml/README.md for the label definitions and remaining work. Live camera permission, actual CCTV connectivity/codec support and inference accuracy require device/site validation; current CI does not test your physical cameras or CCTV recorder.
