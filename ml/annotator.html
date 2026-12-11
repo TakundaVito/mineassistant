@@ -1,81 +1,108 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BeltFlow box annotation</title>
+<title>BeltFlow shape annotation</title>
 <style>
 body{font:16px system-ui;background:#102129;color:#edf5f5;max-width:1000px;margin:20px auto;padding:16px}button,input,select{font:inherit;margin:5px;padding:9px;border-radius:6px}button{cursor:pointer}canvas{display:block;max-width:100%;max-height:68vh;touch-action:none;border:1px solid #6fa}p{line-height:1.5}.status{color:#93e5c4}small{display:block}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 </style>
-<h1>Label belt loads with boxes</h1>
+<h1>Label belt loads with polygons or boxes</h1>
 <p><b>Load:</b> a clear ore pile. <b>Partial load:</b> a sparse or low ore patch, including residue between piles. <b>Empty belt:</b> a visible bare belt section with no meaningful ore. A completely ore-free gap between piles is an empty-belt box; sparse ore in a gap is partial load.</p>
-<p>Choose a class, then drag a rectangle. Box each load/partial patch tightly. Box each bare belt gap separately. If the entire belt is empty, draw one box around its visible surface. Different classes can coexist in separate belt sections. Exclude machinery and screen borders. Review every visible ore region before approving.</p>
+<p>Choose a class and Polygon mode, then click as many boundary points as needed and finish the polygon. Drag its vertices to reshape it. Box mode is also available. Box each load/partial patch tightly. Box each bare belt gap separately. If the entire belt is empty, draw one box around its visible surface. Different classes can coexist in separate belt sections. Exclude machinery and screen borders. Review every visible ore region before approving.</p>
 <div><button id="prev">Previous</button><button id="next">Next</button><span id="position"></span></div>
-<div><label>New box class <select id="class"><option value="1">Load</option><option value="2">Partial load</option><option value="0">Empty belt</option></select></label><button id="undo">Undo last box</button><button id="clear">Clear frame</button></div>
+<div><label>Class <select id="class"><option value="1">Load</option><option value="2">Partial load</option><option value="0">Empty belt</option></select></label><label>Shape <select id="mode"><option value="polygon">Polygon</option><option value="box">Box</option></select></label><button id="finish">Finish polygon</button><button id="undo">Undo point / last shape</button><button id="add-vertex">Add vertex after selected</button><button id="remove-vertex">Remove selected vertex</button><button id="clear">Clear frame</button></div>
 <canvas id="canvas"></canvas>
 <div id="boxes"></div>
 <div><button id="approve">Approve frame</button><button id="exclude">Exclude unclear frame</button></div>
 <p id="status" class="status"></p>
 <button id="save">Download annotations.json</button><label>Resume <input id="resume" type="file" accept=".json"></label>
-<small>Offline tool. Download regularly; unsaved edits are lost on closing. Save annotations.json beside this session's manifest.json. Old polygon annotations cannot be resumed here. Box detection does not measure ore volume or weight.</small>
+<small>Offline tool. Download regularly; unsaved edits are lost on closing. Save annotations.json beside this session's manifest.json. Existing three-class box annotations can be resumed. Saved polygons retain their outline for segmentation and also have bounding boxes for detection. Neither measures ore volume or weight.</small>
 <script>
 'use strict';
 const data=/*FRAME_DATA*/null;
 const schema='beltflow-boxes-v2',names=['Empty belt','Load','Partial load'],colors=['#64b5ff','#00ff99','#ffce36'];
 const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
-let index=0,start=null,end=null,image=new Image(),annotations={schema,source_sha256:data.source_sha256,frames:{}};
+let index=0,start=null,end=null,draft=[],selected=-1,vertex=-1,dragging=false,original=null,image=new Image(),annotations={schema,source_sha256:data.source_sha256,frames:{}};
 for(const frame of data.frames)annotations.frames[frame.file]={status:'pending',boxes:[]};
 const current=()=>annotations.frames[data.frames[index].file];
+function bounds(points){return [Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))];}
+function validPolygon(p){
+ if(!Array.isArray(p)||p.length<3||p.some(x=>!Array.isArray(x)||x.length!==2||x.some(v=>!Number.isFinite(v)||v<0||v>1)))return false;
+ const area=Math.abs(p.reduce((a,v,i)=>{const q=p[(i+1)%p.length];return a+v[0]*q[1]-q[0]*v[1];},0))/2;
+ if(area<1e-8||new Set(p.map(v=>v.join(','))).size!==p.length)return false;
+ function orient(a,b,c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);}
+ function on(a,b,c){return Math.abs(orient(a,b,c))<1e-12&&c[0]>=Math.min(a[0],b[0])&&c[0]<=Math.max(a[0],b[0])&&c[1]>=Math.min(a[1],b[1])&&c[1]<=Math.max(a[1],b[1]);}
+ for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){
+  if(j===i+1||(i===0&&j===p.length-1))continue;
+  const a=p[i],b=p[(i+1)%p.length],c=p[j],d=p[(j+1)%p.length];
+  if(orient(a,b,c)*orient(a,b,d)<0&&orient(c,d,a)*orient(c,d,b)<0||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b))return false;
+ }return true;
+}
 function status(message=''){
  const done=Object.values(annotations.frames).filter(f=>f.status!=='pending').length;
- document.getElementById('status').textContent=message||`${current().status} · ${current().boxes.length} boxes · ${done}/${data.frames.length} reviewed`;
+ document.getElementById('status').textContent=message||`${current().status} · ${current().boxes.length} shapes · ${done}/${data.frames.length} reviewed${draft.length?' · '+draft.length+' unfinished points':''}${vertex>=0?' · vertex '+(vertex+1)+' selected':''}`;
 }
-function rectangle(box){
- const [x1,y1,x2,y2]=box.xyxy;ctx.strokeStyle=colors[box.class_id];ctx.lineWidth=2;
- ctx.strokeRect(x1*canvas.width,y1*canvas.height,(x2-x1)*canvas.width,(y2-y1)*canvas.height);
- ctx.fillStyle=colors[box.class_id];ctx.font='13px sans-serif';ctx.fillText(names[box.class_id],x1*canvas.width+2,Math.max(14,y1*canvas.height-4));
+function draw(shape,active=false){
+ const [x1,y1,x2,y2]=shape.xyxy;ctx.strokeStyle=colors[shape.class_id];ctx.lineWidth=active?3:2;
+ if(shape.polygon){ctx.beginPath();shape.polygon.forEach(([x,y],i)=>i?ctx.lineTo(x*canvas.width,y*canvas.height):ctx.moveTo(x*canvas.width,y*canvas.height));ctx.closePath();ctx.fillStyle=colors[shape.class_id]+'33';ctx.fill();ctx.stroke();
+  if(active)shape.polygon.forEach(([x,y],i)=>{ctx.beginPath();ctx.arc(x*canvas.width,y*canvas.height,i===vertex?5:3,0,Math.PI*2);ctx.fillStyle=i===vertex?'white':colors[shape.class_id];ctx.fill();});
+ }else ctx.strokeRect(x1*canvas.width,y1*canvas.height,(x2-x1)*canvas.width,(y2-y1)*canvas.height);
+ ctx.fillStyle=colors[shape.class_id];ctx.font='13px sans-serif';ctx.fillText(names[shape.class_id],x1*canvas.width+2,Math.max(14,y1*canvas.height-4));
 }
 function paint(){
- ctx.drawImage(image,0,0,canvas.width,canvas.height);current().boxes.forEach(rectangle);
- if(start&&end)rectangle({class_id:Number(document.getElementById('class').value),xyxy:[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])]});
+ ctx.drawImage(image,0,0,canvas.width,canvas.height);current().boxes.forEach((s,i)=>draw(s,i===selected));
+ if(draft.length){ctx.beginPath();draft.forEach(([x,y],i)=>i?ctx.lineTo(x*canvas.width,y*canvas.height):ctx.moveTo(x*canvas.width,y*canvas.height));ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();draft.forEach(([x,y])=>{ctx.beginPath();ctx.arc(x*canvas.width,y*canvas.height,3,0,Math.PI*2);ctx.fillStyle='white';ctx.fill();});}
+ if(start&&end)draw({class_id:Number(document.getElementById('class').value),xyxy:bounds([start,end])});
  const list=document.getElementById('boxes');list.replaceChildren();
- current().boxes.forEach((box,i)=>{
+ current().boxes.forEach((shape,i)=>{
   const row=document.createElement('div');row.className='row';
-  const label=document.createElement('span');label.textContent=`Box ${i+1}: ${names[box.class_id]}`;
-  const remove=document.createElement('button');remove.textContent='Delete';remove.onclick=()=>{current().boxes.splice(i,1);current().status='pending';paint();};
-  row.append(label,remove);list.append(row);
+  const label=document.createElement('span');label.textContent=`${shape.polygon?'Polygon ('+shape.polygon.length+' points)':'Box'} ${i+1}: ${names[shape.class_id]}`;
+  const edit=document.createElement('button');edit.textContent='Select / edit';edit.onclick=()=>{if(draft.length){status('Finish or undo the draft first.');return;}selected=i;vertex=-1;paint();};
+  const remove=document.createElement('button');remove.textContent='Delete';remove.onclick=()=>{current().boxes.splice(i,1);selected=vertex=-1;current().status='pending';paint();};
+  row.append(label,edit,remove);list.append(row);
  });status();
 }
 function show(){
- const frame=data.frames[index];start=end=null;
+ const frame=data.frames[index];draft=[];start=end=null;selected=vertex=-1;dragging=false;
  document.getElementById('position').textContent=`Frame ${index+1}/${data.frames.length} · ${frame.seconds.toFixed(1)} seconds`;
  document.getElementById('prev').disabled=index===0;document.getElementById('next').disabled=index===data.frames.length-1;
  image=new Image();image.onload=()=>{canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;paint();};image.src=frame.image;
 }
 function point(event){const r=canvas.getBoundingClientRect();return [Math.min(1,Math.max(0,(event.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(event.clientY-r.top)/r.height))];}
-canvas.addEventListener('pointerdown',event=>{start=end=point(event);canvas.setPointerCapture(event.pointerId);});
-canvas.addEventListener('pointermove',event=>{if(start){end=point(event);paint();}});
-canvas.addEventListener('pointerup',event=>{
- if(!start)return;end=point(event);const coords=[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])];start=end=null;
- if(coords[2]-coords[0]<0.005||coords[3]-coords[1]<0.005){paint();status('Drag a box with visible width and height.');return;}
- current().boxes.push({class_id:Number(document.getElementById('class').value),xyxy:coords});current().status='pending';paint();
+canvas.addEventListener('pointerdown',event=>{
+ const p=point(event),shape=current().boxes[selected],r=canvas.getBoundingClientRect();
+ if(!draft.length&&shape?.polygon){const hit=shape.polygon.findIndex(v=>Math.hypot((v[0]-p[0])*r.width,(v[1]-p[1])*r.height)<10);
+  if(hit>=0){vertex=hit;dragging=true;original=shape.polygon.map(v=>[...v]);canvas.setPointerCapture(event.pointerId);paint();return;}}
+ vertex=-1;
+ if(document.getElementById('mode').value==='polygon'){selected=-1;draft.push(p);current().status='pending';paint();}
+ else {if(draft.length){status('Finish the draft polygon first.');return;}start=end=p;canvas.setPointerCapture(event.pointerId);}
 });
-canvas.addEventListener('pointercancel',()=>{start=end=null;paint();});
-function navigate(delta){start=end=null;index+=delta;show();}
+canvas.addEventListener('pointermove',event=>{
+ if(dragging){const shape=current().boxes[selected];shape.polygon[vertex]=point(event);shape.xyxy=bounds(shape.polygon);current().status='pending';paint();}
+ else if(start){end=point(event);paint();}
+});
+canvas.addEventListener('pointerup',event=>{
+ if(dragging){dragging=false;const shape=current().boxes[selected];if(!validPolygon(shape.polygon)){shape.polygon=original;shape.xyxy=bounds(original);paint();status('Invalid outline; vertex movement reverted.');}original=null;return;}
+ if(!start)return;end=point(event);const coords=bounds([start,end]);start=end=null;
+ if(coords[2]-coords[0]<0.005||coords[3]-coords[1]<0.005){paint();status('Drag a box with visible width and height.');return;}
+ current().boxes.push({class_id:Number(document.getElementById('class').value),xyxy:coords});selected=current().boxes.length-1;current().status='pending';paint();
+});
+canvas.addEventListener('pointercancel',()=>{if(dragging&&original){const shape=current().boxes[selected];shape.polygon=original;shape.xyxy=bounds(original);}dragging=false;original=null;start=end=null;paint();});
+document.getElementById('finish').onclick=()=>{if(!validPolygon(draft)){status('Add at least 3 distinct points with area. Edges must not cross.');return;}current().boxes.push({class_id:Number(document.getElementById('class').value),xyxy:bounds(draft),polygon:draft});draft=[];selected=current().boxes.length-1;vertex=-1;current().status='pending';paint();};
+document.getElementById('add-vertex').onclick=()=>{const shape=current().boxes[selected];if(!shape?.polygon||vertex<0){status('Select a polygon vertex first.');return;}const a=shape.polygon[vertex],b=shape.polygon[(vertex+1)%shape.polygon.length];shape.polygon.splice(vertex+1,0,[(a[0]+b[0])/2,(a[1]+b[1])/2]);vertex++;current().status='pending';paint();};
+document.getElementById('remove-vertex').onclick=()=>{const shape=current().boxes[selected];if(!shape?.polygon||vertex<0||shape.polygon.length<=3){status('Select a vertex on a polygon with more than 3 points.');return;}const next=shape.polygon.filter((_,i)=>i!==vertex);if(!validPolygon(next)){status('Removing that point would make an invalid outline.');return;}shape.polygon=next;shape.xyxy=bounds(next);vertex=-1;current().status='pending';paint();};
+function navigate(delta){if(draft.length&&!confirm('Discard unfinished polygon?'))return;index+=delta;show();}
 document.getElementById('prev').onclick=()=>navigate(-1);document.getElementById('next').onclick=()=>navigate(1);
-document.getElementById('undo').onclick=()=>{current().boxes.pop();current().status='pending';paint();};
-document.getElementById('clear').onclick=()=>{if(confirm('Clear this frame?')){annotations.frames[data.frames[index].file]={status:'pending',boxes:[]};start=end=null;paint();}};
-document.getElementById('approve').onclick=()=>{
- const boxes=current().boxes;
- if(!boxes.length){status('Draw at least one load, partial-load or empty-belt box.');return;}
- current().status='reviewed';status();
-};
-document.getElementById('exclude').onclick=()=>{current().status='exclude';start=end=null;paint();};
-document.getElementById('save').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(annotations,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='annotations.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+document.getElementById('undo').onclick=()=>{if(draft.length)draft.pop();else current().boxes.pop();selected=vertex=-1;current().status='pending';paint();};
+document.getElementById('clear').onclick=()=>{if(confirm('Clear this frame?')){annotations.frames[data.frames[index].file]={status:'pending',boxes:[]};draft=[];start=end=null;selected=vertex=-1;paint();}};
+document.getElementById('approve').onclick=()=>{if(draft.length){status('Finish the draft polygon first.');return;}if(!current().boxes.length){status('Draw at least one load, partial-load or empty-belt shape.');return;}current().status='reviewed';status();};
+document.getElementById('exclude').onclick=()=>{current().status='exclude';draft=[];start=end=null;paint();};
+document.getElementById('save').onclick=()=>{if(draft.length){status('Finish or undo the draft polygon before downloading.');return;}const url=URL.createObjectURL(new Blob([JSON.stringify(annotations,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='annotations.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 document.getElementById('resume').onchange=async event=>{
  try{
   const parsed=JSON.parse(await event.target.files[0].text());
-  if(parsed.schema!==schema)throw Error('Use box annotations from this tool, not old polygon labels');
+  if(parsed.schema!==schema)throw Error('Use three-class annotations from the box/polygon tool');
   if(parsed.source_sha256!==data.source_sha256||Object.keys(parsed.frames).length!==data.frames.length)throw Error('Different session');
   for(const f of data.frames){const a=parsed.frames[f.file];if(!a||!['pending','reviewed','exclude'].includes(a.status)||!Array.isArray(a.boxes))throw Error('Invalid frame labels');
-   for(const b of a.boxes){if(!Number.isInteger(b.class_id)||b.class_id<0||b.class_id>2||!Array.isArray(b.xyxy)||b.xyxy.length!==4||b.xyxy.some(v=>!Number.isFinite(v)||v<0||v>1)||b.xyxy[2]<=b.xyxy[0]||b.xyxy[3]<=b.xyxy[1])throw Error('Invalid box');}}
+   for(const b of a.boxes){if(!Number.isInteger(b.class_id)||b.class_id<0||b.class_id>2||!Array.isArray(b.xyxy)||b.xyxy.length!==4||b.xyxy.some(v=>!Number.isFinite(v)||v<0||v>1)||b.xyxy[2]<=b.xyxy[0]||b.xyxy[3]<=b.xyxy[1])throw Error('Invalid box');if(b.polygon){if(!validPolygon(b.polygon))throw Error('Invalid polygon');b.xyxy=bounds(b.polygon);}}}
   annotations=parsed;show();
  }catch(error){status('Could not resume: '+error.message);}
 };show();

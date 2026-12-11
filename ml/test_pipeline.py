@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from pipeline import CLASSES, SCHEMA, build_dataset, box_row, digest, read_session, write_json
+from pipeline import CLASSES, SCHEMA, build_dataset, box_row, digest, read_session, shape_row, validate_polygon, write_json
 
 class DatasetTests(unittest.TestCase):
     def setUp(self):
@@ -35,6 +35,37 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(row[0], '2')
         for actual, expected in zip(map(float, row[1:]), [0.4, 0.5, 0.6, 0.6]):
             self.assertAlmostEqual(actual, expected)
+
+    def test_polygon_export_preserves_contour_and_recalculates_detection_bounds(self):
+        shape = {'class_id': 2, 'xyxy': [0, 0, 1, 1],
+                 'polygon': [[0.1, 0.1], [0.8, 0.1], [0.7, 0.6], [0.2, 0.9]]}
+        row = shape_row(shape, 'segment').split()
+        self.assertEqual(len(row), 9)
+        self.assertEqual(row[0], '2')
+        self.assertAlmostEqual(float(box_row(shape).split()[1]), 0.45)
+        with self.assertRaisesRegex(ValueError, 'polygon for every shape'):
+            shape_row({'class_id': 1, 'xyxy': [0, 0, 1, 1]}, 'segment')
+
+    def test_segmentation_dataset_records_task_and_writes_polygons(self):
+        a, b = self.session('a', 'a'*64), self.session('b', 'b'*64)
+        for directory in [a, b]:
+            path = directory/'annotations.json'
+            labels = json.loads(path.read_text())
+            for shape in labels['frames']['frame_00000.jpg']['boxes']:
+                shape['polygon'] = [[0.1, 0.1], [0.8, 0.1], [0.4, 0.9]]
+            write_json(path, labels)
+        output = self.root/'segmentation'
+        build_dataset({'train': [a], 'val': [b]}, output, 'segment')
+        self.assertEqual(json.loads((output/'provenance.json').read_text())['task'], 'segment')
+        self.assertTrue(all(len(row.split()) == 7 for row in
+            next((output/'labels/train').glob('*.txt')).read_text().splitlines()))
+
+    def test_invalid_polygons_are_rejected(self):
+        for points in [[], [[0, 0], [1, 1], [0, 0]],
+                       [[0, 0], [1, 1], [0, 1], [0.8, 0]],
+                       [[0, 0], [1, 0], [0, float('nan')]]]:
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                validate_polygon(points)
 
     def test_recording_cannot_cross_splits(self):
         a, b = self.session('a', 'a'*64), self.session('b', 'a'*64)

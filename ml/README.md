@@ -1,6 +1,6 @@
-# Pendulum feeder: bounding-box detection
+# Pendulum feeder: polygon and box annotation
 
-The active model task is now YOLO object detection, with fixed class IDs:
+Annotations support both YOLO object detection and segmentation, with fixed class IDs:
 
 | ID | Class | What to box |
 |---|---|---|
@@ -12,7 +12,7 @@ Different classes can appear in separate belt sections in one frame. Do not box 
 
 ## Offline annotation
 
-Use the new box editor, not the previous polygon editor. Choose a class and drag a rectangle. Undo/delete incorrect boxes and redraw. Approve only after every visible target region has been reviewed; exclude ambiguous frames. Download annotations.json regularly and put it beside that recording's manifest.json. Resume imports only the new `beltflow-boxes-v2` format. Old polygon labels are rejected rather than silently converted.
+Use Polygon mode to click as many boundary points as needed, then Finish polygon. Drag existing vertices to resize/reshape the outline. Add/remove selected vertices with the buttons. Self-crossing or zero-area outlines are rejected. Box mode remains available for dragging rectangles. Select/edit a shape using its row below the image. Approve only after every visible target region has been reviewed; exclude ambiguous frames. Download annotations.json regularly and put it beside that recording's manifest.json. The backward-compatible `beltflow-boxes-v2` JSON stores optional polygon vertices and their bounding box. Previous three-class box labels can be resumed. The original single-class polygon format remains incompatible because its classes differ.
 
 The first sample has 23 frames and the empty-belt sample has 28, sampled every two seconds at their original resolution. These are starting samples, not a representative training set. Two-second sampling can miss short feeder gaps; collect direct high-quality continuous footage and sample more densely around transitions. Source videos remain local.
 
@@ -79,3 +79,15 @@ node --test ml/test_annotator.mjs
 GitHub runs these checks without a GPU, weights or private footage. Data, annotations, runs and exports are ignored by Git.
 
 References: [YOLO detection labels](https://docs.ultralytics.com/datasets/detect/), [object detection](https://docs.ultralytics.com/tasks/detect/), [LiteRT export](https://docs.ultralytics.com/integrations/litert).
+
+
+## Choose polygon segmentation or box detection
+
+Polygons retain the actual contour. Detection uses the tight enclosing box; segmentation uses the saved vertices. For segmentation, label every included shape as a polygon: the builder refuses to silently turn a box into a segmentation mask.
+
+```powershell
+.venv-ml\Scripts\python ml/pipeline.py build --train ml/data/run-a ml/data/run-b --val ml/data/run-c ml/data/run-d --output ml/data/segmentation-v1 --task segment
+.venv-ml\Scripts\python ml/pipeline.py train --data ml/data/segmentation-v1/dataset.yaml --output ml/runs/segmentation-v1
+```
+
+Training selects pretrained `yolo26n-seg.pt` for segmentation datasets and `yolo26n.pt` for detection datasets when --model is omitted. An explicit checkpoint must match the dataset task. Use `--task detect` (the default) to train a detector from either polygons or boxes. Neither annotation type measures height or weight.

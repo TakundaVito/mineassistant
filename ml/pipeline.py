@@ -71,6 +71,10 @@ SCHEMA = 'beltflow-boxes-v2'
 
 
 def box_row(box):
+    if 'polygon' in box:
+        points = validate_polygon(box['polygon'])
+        box = dict(box, xyxy=[min(p[0] for p in points), min(p[1] for p in points),
+                             max(p[0] for p in points), max(p[1] for p in points)])
     class_id = box.get('class_id')
     coords = box.get('xyxy', [])
     if isinstance(class_id, bool) or not isinstance(class_id, int) or class_id not in CLASSES:
@@ -85,7 +89,47 @@ def box_row(box):
         [(x1+x2)/2, (y1+y2)/2, x2-x1, y2-y1])
 
 
-def read_session(directory):
+def validate_polygon(points):
+    if not isinstance(points, list) or len(points) < 3:
+        raise ValueError('Polygon needs at least three points.')
+    for pair in points:
+        if not isinstance(pair, list) or len(pair) != 2 or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or
+                not math.isfinite(v) or not 0 <= v <= 1 for v in pair):
+            raise ValueError('Polygon points must be normalized finite coordinates.')
+    if len({tuple(p) for p in points}) != len(points):
+        raise ValueError('Polygon vertices must be distinct.')
+    area = abs(sum(p[0]*points[(i+1) % len(points)][1] -
+                   points[(i+1) % len(points)][0]*p[1] for i, p in enumerate(points))) / 2
+    if area < 1e-8:
+        raise ValueError('Polygon needs positive area.')
+    def orient(a, b, c):
+        return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+    def on(a, b, c):
+        return abs(orient(a, b, c)) < 1e-12 and min(a[0], b[0]) <= c[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= c[1] <= max(a[1], b[1])
+    for i, a in enumerate(points):
+        b = points[(i+1) % len(points)]
+        for j in range(i+1, len(points)):
+            if j == i+1 or (i == 0 and j == len(points)-1):
+                continue
+            c, d = points[j], points[(j+1) % len(points)]
+            if (orient(a,b,c)*orient(a,b,d) < 0 and orient(c,d,a)*orient(c,d,b) < 0) or on(a,b,c) or on(a,b,d) or on(c,d,a) or on(c,d,b):
+                raise ValueError('Polygon edges cannot intersect.')
+    return points
+
+
+def shape_row(shape, task):
+    # Validate class and bounds for both formats.
+    detection = box_row(shape)
+    if task == 'detect':
+        return detection
+    if 'polygon' not in shape:
+        raise ValueError('Segmentation requires a polygon for every shape; redraw box-only labels.')
+    points = validate_polygon(shape['polygon'])
+    return f"{shape['class_id']} " + ' '.join(f'{v:.8f}' for pair in points for v in pair)
+
+
+def read_session(directory, task='detect'):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
     labels = json.loads((directory / 'annotations.json').read_text(encoding='utf-8'))
@@ -114,14 +158,16 @@ def read_session(directory):
         boxes = annotation.get('boxes', [])
         if not boxes:
             raise ValueError('Reviewed belt frames need at least one labelled box.')
-        rows = [box_row(box) for box in boxes]
+        rows = [shape_row(box, task) for box in boxes]
         records.append((image, frame['sha256'], rows))
     if not records:
         raise ValueError('Session has no included reviewed frames.')
     return manifest['source_sha256'], records
 
 
-def build_dataset(splits, output):
+def build_dataset(splits, output, task='detect'):
+    if task not in {'detect', 'segment'}:
+        raise ValueError('Choose detect or segment.')
     output = Path(output).resolve()
     if output.exists():
         raise ValueError('Dataset output already exists. Choose a new directory.')
@@ -131,7 +177,7 @@ def build_dataset(splits, output):
             continue
         prepared[split] = []
         for directory in directories:
-            source, records = read_session(directory)
+            source, records = read_session(directory, task)
             if source in sources:
                 raise ValueError('A source recording cannot appear twice or cross dataset splits.')
             sources[source] = split
@@ -161,7 +207,7 @@ def build_dataset(splits, output):
         config['test'] = 'images/test'
     # JSON is a YAML subset and avoids a YAML dependency in preparation/tests.
     write_json(output / 'dataset.yaml', config)
-    write_json(output / 'provenance.json', {'sources': sources, 'images': hashes})
+    write_json(output / 'provenance.json', {'sources': sources, 'images': hashes, 'task': task})
     print(f'Dataset ready: {output / "dataset.yaml"}')
 
 
@@ -174,9 +220,10 @@ def train(args):
     output = Path(args.output).resolve()
     if output.exists():
         raise ValueError('Training output exists. Choose a new run name.')
-    model = YOLO(args.model)
-    if model.task != 'detect':
-        raise ValueError('Use a pretrained object-detection checkpoint, not a segmentation checkpoint.')
+    task = provenance.get('task', 'detect')
+    model = YOLO(args.model or ('yolo26n-seg.pt' if task == 'segment' else 'yolo26n.pt'))
+    if model.task != task:
+        raise ValueError(f'Checkpoint task must match dataset task: {task}.')
     model.train(data=str(data), epochs=args.epochs, imgsz=args.imgsz,
                 batch=args.batch, device=args.device, seed=42, deterministic=True,
                 workers=0, project=str(output.parent), name=output.name,
@@ -187,7 +234,8 @@ def train(args):
     write_json(output / 'training_manifest.json', {
         'arguments': vars(args), 'data_sha256': digest(data),
         'provenance': provenance, 'weights_sha256': digest(best),
-        'purpose': 'Empty belt, load and partial-load detection only; volume and weight are not measured.'})
+        'task': task,
+        'purpose': 'Empty belt, load and partial-load regions only; volume and weight are not measured.'})
 
 
 def main():
@@ -202,9 +250,10 @@ def main():
     build.add_argument('--val', nargs='+', required=True)
     build.add_argument('--test', nargs='*')
     build.add_argument('--output', required=True)
+    build.add_argument('--task', choices=['detect', 'segment'], default='detect')
     fit = commands.add_parser('train')
     fit.add_argument('--data', required=True)
-    fit.add_argument('--model', default='yolo26n.pt')
+    fit.add_argument('--model', help='Defaults to pretrained YOLO26 nano for the dataset task.')
     fit.add_argument('--output', required=True)
     fit.add_argument('--epochs', type=int, default=100)
     fit.add_argument('--imgsz', type=int, default=640)
@@ -218,7 +267,7 @@ def main():
         if args.command == 'extract':
             extract(args.video, args.output, args.every)
         elif args.command == 'build':
-            build_dataset({'train': args.train, 'val': args.val, 'test': args.test}, args.output)
+            build_dataset({'train': args.train, 'val': args.val, 'test': args.test}, args.output, args.task)
         elif args.command == 'train':
             if min(args.epochs, args.imgsz, args.batch) <= 0:
                 raise ValueError('Epochs, image size and batch must be positive.')
@@ -226,8 +275,8 @@ def main():
         else:
             from ultralytics import YOLO
             model = YOLO(args.weights)
-            if model.task != 'detect':
-                raise ValueError('Export requires an object-detection model.')
+            if model.task not in {'detect', 'segment'}:
+                raise ValueError('Export requires a detection or segmentation model.')
             print(model.export(format='litert', imgsz=args.imgsz, device='cpu'))
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f'{error}\n')
