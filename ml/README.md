@@ -1,5 +1,11 @@
 # Pendulum feeder: polygon and box annotation
 
+## Kamativi measurements
+
+The operator's current measurements are recorded in [config/kamativi.json](../config/kamativi.json). Roller centres are 1.20 m apart. The reported platform width is 88.5 with unit unconfirmed; the actual belt is narrower. Belt speed, belt width, density and camera calibration remain unset. This reference profile is not yet loaded by the Flutter app and does not enable video-derived throughput.
+
+A local inspection of the supplied 368 × 496 loaded-belt recording around 8–10 seconds confirms phone/screen framing movement as well as ore movement. No reliable numerical transit time was established between confirmed roller reference lines. Do not substitute screen motion or feeder frequency for measured belt speed. To calibrate from a later video, identify two corresponding belt cross-sections at roller centres and track the same material feature crossing both. Verify that playback is real-time before using its timestamps. Belt speed is 1.20 m divided by that measured transit time, subject to tracking and perspective uncertainty.
+
 Annotations support both YOLO object detection and segmentation, with fixed class IDs:
 
 | ID | Class | What to box |

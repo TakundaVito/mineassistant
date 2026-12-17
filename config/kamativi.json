@@ -1,0 +1,18 @@
+{
+  "site": "Kamativi",
+  "material_description": "Lithium ore, as described by the operator",
+  "feeder_type": "pendulum",
+  "roller_spacing_m": 1.2,
+  "roller_spacing_source": "Operator-measured roller centre-to-centre distance of 120 cm",
+  "platform_width_reported": {
+    "value": 88.5,
+    "unit": null,
+    "note": "Platform is wider than the troughed belt; unit not yet confirmed. Do not use as belt width."
+  },
+  "belt_width_m": null,
+  "belt_speed_mps": null,
+  "bulk_density_kg_m3": null,
+  "camera_calibration": null,
+  "video_mass_calibration": null,
+  "video_throughput_status": "uncalibrated"
+}
