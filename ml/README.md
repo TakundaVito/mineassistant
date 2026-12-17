@@ -97,3 +97,9 @@ Polygons retain the actual contour. Detection uses the tight enclosing box; segm
 ```
 
 Training selects pretrained `yolo26n-seg.pt` for segmentation datasets and `yolo26n.pt` for detection datasets when --model is omitted. An explicit checkpoint must match the dataset task. Use `--task detect` (the default) to train a detector from either polygons or boxes. Neither annotation type measures height or weight.
+
+## Optional unapproved draft labels
+
+`ml/draft_labels.py` can suggest starter polygons from a manually outlined reference belt. It registers the static scene across a session; on ore clips it proposes contours from brightness within the belt. These are geometric/brightness suggestions, not YOLO predictions or ground truth. They can miss ore, include glare/residue and cannot infer pile height or decide load versus partial load. Failed alignments remain blank. No partial-load labels are assigned automatically.
+
+The draft file is `draft-annotations.json`. The offline editor can embed these proposals, shows a DRAFT notice and forces every frame to pending. Correct geometry, use each shape's class selector to relabel sparse material, and approve or exclude every frame. Download reviewed annotations as `annotations.json`. Dataset preparation rejects pending frames. Camera/site validation and independent class coverage are still required before training.
